@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadModelStack, orderedSlots, synthesizeLegacyStack } from "../modules/model-stack.ts";
+import { BLIND_MODEL_LABEL, loadModelStack, orderedSlots, promptModel, redactBlindModels, synthesizeLegacyStack } from "../modules/model-stack.ts";
+import { opinionPrompt, rosterText } from "../modules/prompt-library.ts";
 
 const dirs: string[] = [];
 afterEach(() => { while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true }); });
@@ -89,5 +90,43 @@ describe("model stack", () => {
     const stack = synthesizeLegacyStack({ architectModel: "a/model", builderModel: "b/model", architectThinking: "high", builderThinking: "medium" });
     expect(stack.slots).toHaveLength(2);
     expect(stack.primaryBuilder.model).toBe("b/model");
+  });
+});
+
+describe("blind slots", () => {
+  test("blind defaults to false and promptModel returns the real id", () => {
+    const { file } = fixture(valid);
+    const stack = loadModelStack(file);
+    expect(stack.slots.every((s) => s.blind === false)).toBe(true);
+    expect(promptModel(stack.architect)).toBe("anthropic/claude-fable-5");
+  });
+
+  test("blind: true withholds the model from every agent-facing prompt but not from the slot", () => {
+    const { file } = fixture(valid.replace("  primary: true\n", "  primary: true\n  blind: true\n"));
+    const stack = loadModelStack(file);
+    expect(stack.primaryBuilder.blind).toBe(true);
+    expect(stack.primaryBuilder.model).toBe("openai/gpt-5.6-sol");
+    expect(promptModel(stack.primaryBuilder)).toBe(BLIND_MODEL_LABEL);
+    const roster = rosterText(stack);
+    expect(roster).not.toContain("gpt-5.6-sol");
+    expect(roster).toContain("[MAIN] BUILDER (Main) \u00b7 undisclosed");
+    expect(roster).toContain("anthropic/claude-fable-5"); // non-blind slots still disclose
+    expect(opinionPrompt(stack.primaryBuilder, stack, "q")).not.toContain("gpt-5.6-sol");
+  });
+
+  test("redactBlindModels scrubs blind ids from JSON artifacts and leaves the rest alone", () => {
+    const { file } = fixture(valid.replace("  primary: true\n", "  primary: true\n  blind: true\n"));
+    const stack = loadModelStack(file);
+    const json = JSON.stringify({ stack, agents: [{ model: "openai/gpt-5.6-sol" }, { model: "anthropic/claude-fable-5" }] });
+    const out = redactBlindModels(stack, json);
+    expect(out).not.toContain("gpt-5.6-sol");
+    expect(out).toContain(JSON.stringify(BLIND_MODEL_LABEL));
+    expect(out).toContain("anthropic/claude-fable-5");
+    expect(JSON.parse(out).stack.slots[1].name).toBe("main"); // still valid JSON, names intact
+  });
+
+  test("blind must be boolean", () => {
+    const { file } = fixture(valid.replace("  primary: true\n", "  primary: true\n  blind: yes-please\n"));
+    expect(() => loadModelStack(file)).toThrow(/blind must be boolean/);
   });
 });

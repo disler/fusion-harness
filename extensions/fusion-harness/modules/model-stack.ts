@@ -13,6 +13,13 @@ export interface ModelSlot {
 	color: HexColor;
 	architect: boolean;
 	primary: boolean;
+	/**
+	 * Never disclose this slot's model id to any agent prompt (roster, opinion/debate
+	 * packets, fusion manifest). Agents still see the slot name, so attribution and
+	 * `[SLOT]` citations keep working; only vendor identity is withheld. Set it on every
+	 * slot for a fully blind stack. The TUI and operator-facing artifacts are unaffected.
+	 */
+	blind: boolean;
 	systemPrompt?: string;
 	systemPromptSource?: string;
 	/**
@@ -66,6 +73,27 @@ const MODEL_RE = /^[^/\s]+\/[^\s]+$/;
 export function resolveThinking(raw: unknown, fallback: Thinking = "medium"): Thinking | undefined {
 	if (raw === undefined || raw === null || raw === "") return fallback;
 	return typeof raw === "string" ? THINKING_ALIASES[raw.trim().toLowerCase()] : undefined;
+}
+
+/** The model label an agent prompt may see: the real id, or a fixed placeholder for blind slots. */
+export const BLIND_MODEL_LABEL = "undisclosed";
+export function promptModel(slot: ModelSlot): string {
+	return slot.blind ? BLIND_MODEL_LABEL : slot.model;
+}
+
+/**
+ * Redact blind slots' model ids from a JSON artifact. Run-dir files (stack.json, summary.json,
+ * source-manifest.json) are readable by any agent with read tools, and the fuser prompt names
+ * the run dir outright, so a blind slot's id must not appear there. Only exact quoted string
+ * values are replaced, so keys and unrelated text are untouched.
+ */
+export function redactBlindModels(stack: ModelStack, json: string): string {
+	let out = json;
+	for (const slot of stack.slots) {
+		if (!slot.blind) continue;
+		out = out.split(JSON.stringify(slot.model)).join(JSON.stringify(BLIND_MODEL_LABEL));
+	}
+	return out;
 }
 
 export function slotId(name: string): string {
@@ -144,7 +172,7 @@ export function loadModelStack(configPathInput: string): ModelStack {
 			continue;
 		}
 		const value = raw as Record<string, unknown>;
-		const allowedKeys = new Set(["name", "model", "thinking", "color", "architect", "primary", "system_prompt", "append_system_prompt"]);
+		const allowedKeys = new Set(["name", "model", "thinking", "color", "architect", "primary", "blind", "system_prompt", "append_system_prompt"]);
 		for (const key of Object.keys(value)) if (!allowedKeys.has(key)) errors.push(`${label} contains unknown key ${JSON.stringify(key)}`);
 		const name = typeof value.name === "string" ? value.name.trim() : "";
 		if (!SLOT_NAME_RE.test(name)) errors.push(`${label}.name must match [A-Za-z0-9_-]+ and be 1-16 characters; found ${JSON.stringify(value.name)}`);
@@ -164,6 +192,8 @@ export function loadModelStack(configPathInput: string): ModelStack {
 		const primary = value.primary === true;
 		if (value.architect !== undefined && typeof value.architect !== "boolean") errors.push(`${label}.architect must be boolean`);
 		if (value.primary !== undefined && typeof value.primary !== "boolean") errors.push(`${label}.primary must be boolean`);
+		const blind = value.blind === true;
+		if (value.blind !== undefined && typeof value.blind !== "boolean") errors.push(`${label}.blind must be boolean`);
 		if (architect && primary) errors.push(`${label} is the architect and cannot be primary; primary is only for the Main builder`);
 
 		let color: HexColor | undefined;
@@ -192,6 +222,7 @@ export function loadModelStack(configPathInput: string): ModelStack {
 			thinking: thinking ?? "medium",
 			architect,
 			primary,
+			blind,
 			systemPrompt: prompt.text,
 			systemPromptSource: prompt.source,
 			appendSystemPrompts,
@@ -244,6 +275,7 @@ export function synthesizeLegacyStack(options: LegacyStackOptions): ModelStack {
 		color: "#A78BFA",
 		architect: true,
 		primary: false,
+		blind: false,
 		systemPrompt: options.architectSystemPrompt,
 		appendSystemPrompts: [],
 	};
@@ -255,6 +287,7 @@ export function synthesizeLegacyStack(options: LegacyStackOptions): ModelStack {
 		color: "#F59E0B",
 		architect: false,
 		primary: true,
+		blind: false,
 		systemPrompt: options.builderSystemPrompt,
 		appendSystemPrompts: [],
 	};

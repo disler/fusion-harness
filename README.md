@@ -112,6 +112,7 @@ Rules:
 - Fully qualified `provider/id` models with configured authentication and visibility in clean-room children launched with `--no-extensions`. Models registered only by another extension are rejected.
 - Thinking: `off|minimal|low|medium|high|xhigh|max` (short aliases accepted).
 - Colors are actual quoted `#RRGGBB` values. Omitted colors use a stable per-stack hash.
+- `blind: true` withholds that slot's model id from every agent-facing prompt (roster, opinion/debate packets, the fusion manifest and `source-manifest.json`); agents still see the slot name, so `[SLOT]` attribution keeps working. Set it on every slot for a fully blind stack (agents cannot defer to a vendor they recognise). JSON artifacts in the run dir (`stack.json`, `summary.json`, `source-manifest.json`) are redacted too, since an agent with read tools can open them; the TUI and model bar still show the real model to the operator.
 - `system_prompt` may be inline or a path relative to the YAML file (full override of pi's default).
 - `append_system_prompt` takes one entry or a list — each inline text or a YAML-relative file path — appended in order AFTER the slot's base prompt (the `system_prompt` override, or pi's own default when unset; harness contract prompts come before user appends). Children receive them via pi's repeatable `--append-system-prompt`, so the default prompt is never rebuilt. `/fh-system-prompt` shows the effective result.
 - `--fh-config` cannot be mixed with legacy architect/builder model, thinking, or system-prompt flags.
