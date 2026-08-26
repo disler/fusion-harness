@@ -53,6 +53,7 @@ import {
 	cloneStack,
 	loadModelStack,
 	orderedSlots,
+	redactBlindModels,
 	resolveThinking as resolveStackThinking,
 	synthesizeLegacyStack,
 	type ModelSlot,
@@ -918,7 +919,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	const mkArtifacts = async (): Promise<string> => fs.promises.mkdtemp(path.join(ARTIFACT_ROOT, "fusion-harness-"));
-	const save = (dir: string, name: string, body: string) => fs.promises.writeFile(path.join(dir, name), body, "utf-8");
+	// Every run-dir artifact goes through here; JSON artifacts drop blind slots' model ids so an
+	// agent reading the run dir cannot recover what the roster withholds.
+	const save = (dir: string, name: string, body: string) => fs.promises.writeFile(path.join(dir, name), name.endsWith(".json") ? redactBlindModels(modelStack(), body) : body, "utf-8");
 	const ensureSummary = async (dir: string, payload: Record<string, unknown>) => {
 		const summaryPath = path.join(dir, "summary.json");
 		try {

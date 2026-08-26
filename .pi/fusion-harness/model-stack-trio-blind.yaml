@@ -1,0 +1,22 @@
+# Same trio as model-stack-trio.yaml, but every slot is blind: agents see only codenames
+# (rune / sol / terra) and never learn which vendor is behind a peer. The operator's TUI,
+# model bar, and artifacts still show the real models.
+- name: rune
+  model: anthropic/claude-fable-5
+  thinking: xhigh
+  architect: true
+  blind: true
+  color: "#A78BFA"
+
+- name: sol
+  model: openai/gpt-5.6-sol
+  thinking: xhigh
+  primary: true
+  blind: true
+  color: "#F59E0B"
+
+- name: terra
+  model: openai/gpt-5.6-terra
+  thinking: medium
+  blind: true
+  color: "#22D3EE"

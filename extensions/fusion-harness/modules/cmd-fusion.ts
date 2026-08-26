@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runChild } from "./child-runner.ts";
-import { orderedSlots } from "./model-stack.ts";
+import { orderedSlots, promptModel } from "./model-stack.ts";
 import {
 	contractSystemPrompt,
 	defaultFusionPrompt,
@@ -84,7 +84,7 @@ export function registerFusionCommand(pi: ExtensionAPI, h: HarnessDeps): void {
 					return;
 				}
 
-				const sourceManifest = runs.map((run) => ({ slot: run.slot!.id, name: run.slot!.name, model: run.model, status: run.status, ok: runOk(run), artifact: path.join(artifactsDir, "agents", run.slot!.id, "answer.md"), error: runOk(run) ? undefined : runError(run) }));
+				const sourceManifest = runs.map((run) => ({ slot: run.slot!.id, name: run.slot!.name, model: promptModel(run.slot!), status: run.status, ok: runOk(run), artifact: path.join(artifactsDir, "agents", run.slot!.id, "answer.md"), error: runOk(run) ? undefined : runError(run) }));
 				await h.save(artifactsDir, "source-manifest.json", JSON.stringify(sourceManifest, null, 2));
 				h.panel({ kind: "multi", command: "fh-fusion", title: "READ-ONLY SOURCE RESULTS", ok: runs.every(runOk), prompt, sources: runs.map(toStat), answers: runs.map((run) => ({ role: run.role, model: run.model, text: runOk(run) ? run.text : `FAILED: ${runError(run)}`, slotId: run.slot!.id, slotName: run.slot!.name, color: run.slot!.color, primary: run.slot!.primary })), artifactsDir, ...h.totals(runs, startedAt) }, runs.map((run) => `## ${run.slot!.name}\n${runOk(run) ? run.text : `FAILED: ${runError(run)}`}`).join("\n\n"));
 
@@ -101,7 +101,7 @@ export function registerFusionCommand(pi: ExtensionAPI, h: HarnessDeps): void {
 					return;
 				}
 				ctx.ui.setStatus(CUSTOM_TYPE, "fusion: temporary sole-writer agent merging and implementing…");
-				await runChild({ run: fuser, prompt: fuserPrompt(fusionInstruction, prompt, runs, fuser.model, stack.architect.thinking, artifactsDir), systemPrompt: contractSystemPrompt(stack.architect.systemPrompt, "SYSTEM_PROMPT_FUSION.md"), appendSystemPrompts: stack.architect.appendSystemPrompts, tools: FULL_TOOLS, thinking: stack.architect.thinking, sessionDir: path.join(artifactsDir, "fusion"), cwd: ctx.cwd, timeoutMs: h.childTimeoutMs(), signal: stopper.signal });
+				await runChild({ run: fuser, prompt: fuserPrompt(fusionInstruction, prompt, runs, promptModel(stack.architect), stack.architect.thinking, artifactsDir), systemPrompt: contractSystemPrompt(stack.architect.systemPrompt, "SYSTEM_PROMPT_FUSION.md"), appendSystemPrompts: stack.architect.appendSystemPrompts, tools: FULL_TOOLS, thinking: stack.architect.thinking, sessionDir: path.join(artifactsDir, "fusion"), cwd: ctx.cwd, timeoutMs: h.childTimeoutMs(), signal: stopper.signal });
 				if (stopper.stopped()) {
 					h.stoppedPanel("fh-fusion", [...runs, fuser], artifactsDir, startedAt, "The temporary FUSION writer was stopped; source work remains on disk.");
 					return;
