@@ -1,4 +1,8 @@
 set dotenv-load := true
+set windows-shell := ["pwsh.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# Prefer an optional user-local Node/pi toolchain on Windows.
+export PATH := if os() == "windows" { join(env_var_or_default("LOCALAPPDATA", ""), "fusion-node") + ";" + env_var("PATH") } else { env_var("PATH") }
 
 # Bare `just` lists every recipe (first recipe = default — keep this one on top).
 default:
@@ -38,3 +42,36 @@ fusion *ARGS:
 # 5-slot fusion stack: fusion trio + fire=Kimi K3 + hawk=DeepSeek V4 Flash (both Fireworks)
 fusion5 *ARGS:
     just fh-stack .pi/fusion-harness/model-stack-fusion-5.yaml {{ARGS}}
+
+COPILOT_STACK := ".pi/fusion-harness/model-stack-copilot.yaml"
+
+# Cross-vendor trio billed to one GitHub Copilot subscription.
+fusion-copilot *ARGS:
+    just fh-stack {{COPILOT_STACK}} {{ARGS}}
+
+copilot-opinion PROMPT *ARGS:
+    bun run harness/cli.ts opinion --config {{COPILOT_STACK}} {{ARGS}} "{{PROMPT}}"
+
+copilot-debate PROMPT *ARGS:
+    bun run harness/cli.ts debate --config {{COPILOT_STACK}} {{ARGS}} "{{PROMPT}}"
+
+copilot-stack:
+    bun run harness/cli.ts stack --config {{COPILOT_STACK}}
+
+STACK := ".pi/fusion-harness/model-stack-fusion.yaml"
+
+# Headless read-only fan-out. No TUI, markdown to stdout.
+opinion PROMPT *ARGS:
+    bun run harness/cli.ts opinion --config {{STACK}} {{ARGS}} "{{PROMPT}}"
+
+# Headless N-way debate.
+debate PROMPT *ARGS:
+    bun run harness/cli.ts debate --config {{STACK}} {{ARGS}} "{{PROMPT}}"
+
+# Configured slots, without launching any models.
+stack:
+    bun run harness/cli.ts stack --config {{STACK}}
+
+# MCP stdio server; normally launched by the MCP client.
+mcp:
+    bun run harness/mcp.ts
