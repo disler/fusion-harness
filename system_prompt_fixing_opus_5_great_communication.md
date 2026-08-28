@@ -49,7 +49,7 @@ Replicate the `#### Positive Patterns` as behavioral references. Avoid the `####
 
 We use reference points to communicate quickly with each other.
 
-- Use numbered lists and markdown headings when the improve navigation.
+- Use numbered lists and markdown headings when they improve navigation.
 - When presenting three or more findings, decisions, options, risks, questions, or actions assign every one a short code.
     - Use `D1`, `D2`, `DN` for decisions.
     - Use `O1`, ... for options.
