@@ -11,6 +11,7 @@ import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, Text, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { computeAgentGridLayout } from "./agent-layout.ts";
 import type { HexColor, ModelSlot } from "./model-stack.ts";
+import { CachedLines } from "./render-cache.ts";
 import {
 	fgHex,
 	fmtK,
@@ -36,6 +37,8 @@ export const MIN_TWO_COL_WIDTH = 100; // below this, columns stack
 export const MIN_AGENT_COLUMN_WIDTH = 34;
 
 // ═══ Layout primitives ═══════════════════════════════════════════════════════
+// Every primitive extends CachedLines: pi-tui renders the WHOLE chat tree each frame,
+// so a panel must lay itself out once per width, not once per keystroke (see render-cache.ts).
 
 /** Hard clamp: pi throws on any rendered line wider than the terminal, so every line we emit must fit. */
 export function fitLines(lines: string[], width: number): string[] {
@@ -48,12 +51,14 @@ export function fitLines(lines: string[], width: number): string[] {
  * whatever width the TUI gives us. Below MIN_TWO_COL_WIDTH the columns stack
  * (left block, then right block) so narrow terminals stay readable.
  */
-export class TwoCol {
+export class TwoCol extends CachedLines {
 	constructor(
 		private build: (colW: number, stacked: boolean) => { left: string[]; right: string[] },
 		private gutter: string = "  ",
-	) {}
-	render(width: number): string[] {
+	) {
+		super();
+	}
+	protected renderUncached(width: number): string[] {
 		// Narrow terminal: stack left block over right block instead of squeezing columns.
 		if (width < MIN_TWO_COL_WIDTH) {
 			const { left, right } = this.build(Math.max(20, width), true);
@@ -72,17 +77,18 @@ export class TwoCol {
 		}
 		return fitLines(out, width);
 	}
-	invalidate() {} // pi-tui Component contract — nothing cached to invalidate
 }
 
 /** Responsive 1-5 agent grid. If any column would be narrower than 34 cells, stack vertically. */
-export class AgentGrid {
+export class AgentGrid extends CachedLines {
 	constructor(
 		private count: number,
 		private build: (index: number, colW: number, stacked: boolean) => string[],
 		private gutter: string = " │ ",
-	) {}
-	render(width: number): string[] {
+	) {
+		super();
+	}
+	protected renderUncached(width: number): string[] {
 		const layout = computeAgentGridLayout(width, this.count, visibleWidth(this.gutter), MIN_AGENT_COLUMN_WIDTH);
 		const count = layout.count;
 		const colW = layout.columnWidth;
@@ -104,7 +110,6 @@ export class AgentGrid {
 		}
 		return fitLines(out, width);
 	}
-	invalidate() {}
 }
 
 /**
@@ -114,16 +119,17 @@ export class AgentGrid {
  * the guess, and guessing high would emit lines wider than a narrow terminal (which pi
  * throws on). Ask for the width, then fit to it.
  */
-export class FullWidth {
-	constructor(private build: (w: number) => string[]) {}
-	render(width: number): string[] {
+export class FullWidth extends CachedLines {
+	constructor(private build: (w: number) => string[]) {
+		super();
+	}
+	protected renderUncached(width: number): string[] {
 		const inner = Math.max(20, width - 2); // leave room for the 1-col pad on each side
 		return fitLines(
 			this.build(inner).map((l) => ` ${l}`),
 			width,
 		);
 	}
-	invalidate() {} // pi-tui Component contract — nothing cached to invalidate
 }
 
 /** Wrap possibly-styled text to a column width, defensively. */
