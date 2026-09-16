@@ -40,7 +40,7 @@ npm install -g @earendil-works/pi-coding-agent   # the pi coding agent
 brew install just jq uv                          # command runner + gate tooling
 npm install                                      # repo deps (yaml parser)
 cp .env.example .env                             # then fill ANTHROPIC/GEMINI/FIREWORKS/OPENAI/OPENROUTER_API_KEY
-npm test                                         # 34 deterministic tests, zero paid calls
+npm test                                         # 44 deterministic tests, zero paid calls
 ```
 
 Note: pi reads `GEMINI_API_KEY` for the google provider (not `GOOGLE_GENERATIVE_AI_API_KEY`).
@@ -79,6 +79,49 @@ just fh-workhorse   # cheap pair · just fh-sota for the frontier pair
 ```
 
 The extension selects the configured primary builder as Pi's live host model. Invalid/unavailable stacks fail startup.
+
+## Install as a pi package
+
+The harness is a [pi package](https://pi.dev/): `package.json` carries the `pi` manifest, so one
+global install serves every project — no `-e`, no per-project justfile, no copy of the code.
+
+```bash
+pi install /path/to/fusion-harness      # local path: live edits, nothing copied
+# or, pinned:  pi install git:github.com/disler/fusion-harness
+pi list                                  # shows the package once
+```
+
+Per project, keep only configuration under `.pi/fusion-harness/`:
+
+```text
+<project>/.pi/fusion-harness/
+├── model-stack.yaml        # the project default — picked up with a bare `pi`
+├── <contracts>.md          # whatever the YAML's system_prompt/append_system_prompt reference
+└── runs/                   # created on first run — every /fh-* run lands here (gitignore it)
+```
+
+Stack resolution order:
+
+1. `--fh-config <path>` — always wins.
+2. `<cwd>/.pi/fusion-harness/model-stack.yaml`.
+3. Exactly one `<cwd>/.pi/fusion-harness/model-stack-*.yaml`.
+4. Several candidates and no default → an error naming them; pass `--fh-config`.
+5. No stack at all → every `/fh-*` command refuses with
+   `no model stack: create .pi/fusion-harness/model-stack.yaml or pass --fh-config`.
+   Nothing is spawned and no default model is charged. The legacy two-slot flags
+   (`--architect`/`--builder`) still work and skip discovery.
+
+`/fh` and `/fh-model` show where the stack came from; the status line shows it at session start.
+
+Run artifacts (`prompt.md`, `stack.json`, per-slot answers, `summary.json`) go to
+`<cwd>/.pi/fusion-harness/runs/<YYYYMMDD-HHMMSS>-fusion-harness-<random>/` whenever the project
+has a `.pi/fusion-harness/` directory, and to `/tmp/fusion-harness-*` otherwise. `FH_ARTIFACT_ROOT`
+overrides both (CI, tests). `runs/` is never pruned — `rm -rf .pi/fusion-harness/runs/*` when it
+grows. The writer lease stays under `/tmp` (it is a lock, not an artifact).
+
+pi loads project-local `.pi/` resources only after you `/trust` that directory once. `pi -e
+extensions/fusion-harness/fusion-harness.ts` keeps working alongside the package (the extension
+registers once).
 
 ## Model stack configuration
 
@@ -252,6 +295,7 @@ extensions/fusion-harness/
 │   ├── cmd-fusion.ts          # /fh-fusion
 │   ├── cmd-build.ts           # /fh-collaborate + /fh-auto-validate (writer-lease holders)
 │   ├── model-stack.ts         # YAML parsing, validation, colors, legacy synthesis
+│   ├── discovery.ts           # project stack discovery (.pi/fusion-harness/) + per-project artifact root
 │   ├── agent-layout.ts        # responsive 1-5 agent layout math
 │   ├── collaboration-graph.ts # DAG validation, cycle detection, dependency levels
 │   └── writer-lease.ts        # atomic canonical-CWD writer exclusion
@@ -268,12 +312,13 @@ extensions/fusion-harness/
 - `modules/cmd-fusion.ts` — `/fh-fusion`.
 - `modules/cmd-build.ts` — `/fh-collaborate` and `/fh-auto-validate` (the writer-lease holders).
 - `modules/model-stack.ts` — real YAML parsing, validation, colors, and legacy synthesis.
+- `modules/discovery.ts` — finds the project stack under `.pi/fusion-harness/` and decides where run artifacts land.
 - `modules/agent-layout.ts` — responsive 1–5 agent layout calculations.
 - `modules/collaboration-graph.ts` — DAG validation, cycle detection, and dependency levels.
 - `modules/writer-lease.ts` — atomic canonical-CWD writer exclusion.
 - `tests/` — parser, graph, and orchestration-invariant tests.
 
-Every run writes an inspectable `/tmp/fusion-harness-*` directory with `stack.json`, prompt, per-slot artifacts, summaries, and protocol-specific evidence.
+Every run writes an inspectable run directory — `<project>/.pi/fusion-harness/runs/<stamp>-fusion-harness-*` when the project has a `.pi/fusion-harness/` directory, else `/tmp/fusion-harness-*` — with `stack.json`, prompt, per-slot artifacts, summaries, and protocol-specific evidence.
 
 ## Validation
 
