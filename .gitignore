@@ -47,3 +47,7 @@ Thumbs.db
 .vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json
+
+# --- fusion-harness run artifacts (pi package mode) ---
+# Each /fh-* run writes prompts, answers and summary.json under the project.
+.pi/fusion-harness/runs/

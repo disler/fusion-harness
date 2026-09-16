@@ -34,8 +34,12 @@
  * TUI session start — the harness runs footerless unless the model bar is toggled on.
  *
  * Every child is a clean-room `pi --mode json -p` subprocess. Artifacts live under
- * /tmp/fusion-harness-* and persistent slot/model sessions under
- * /tmp/fusion-harness-sessions/.
+ * <project>/.pi/fusion-harness/runs/ (or /tmp/fusion-harness-* when the project has no
+ * .pi/fusion-harness/) and persistent slot/model sessions under /tmp/fusion-harness-sessions/.
+ *
+ * Installed as a pi package (`pi install <path|git>`), the stack is discovered from
+ * <cwd>/.pi/fusion-harness/model-stack.yaml — see modules/discovery.ts. --fh-config still
+ * wins; without any stack and without legacy flags the /fh-* commands refuse to run.
  */
 
 import { createHash, randomUUID } from "node:crypto"; // persistent session ids + project hashes
@@ -49,6 +53,7 @@ import { registerAutoValidateCommand, registerCollaborateCommand } from "./modul
 import { registerFusionCommand } from "./modules/cmd-fusion.ts";
 import { registerReadonlyCommands } from "./modules/cmd-readonly.ts";
 import { piInvocation, runChild } from "./modules/child-runner.ts";
+import { describeStackSource, discoverModelStack, mkRunDir, NO_STACK_MESSAGE, type StackDiscovery } from "./modules/discovery.ts";
 import {
 	cloneStack,
 	loadModelStack,
@@ -98,7 +103,7 @@ export default function (pi: ExtensionAPI) {
 	// ── 2.1 Flags ──────────────────────────────────────────────
 	pi.registerFlag("fh-config", {
 		type: "string",
-		description: "Explicit path to .pi/fusion-harness/model-stack-<codename>.yaml (2-5 slots, exactly one architect and one primary builder).",
+		description: "Explicit path to a model-stack YAML (2-5 slots, exactly one architect and one primary builder). Unset: <cwd>/.pi/fusion-harness/model-stack.yaml, or the only model-stack-*.yaml there.",
 	});
 	pi.registerFlag("architect", {
 		type: "string",
@@ -168,22 +173,62 @@ export default function (pi: ExtensionAPI) {
 	let configLoaded = false;
 	let configuredStack: ModelStack | undefined;
 	let stackReadyError: string | undefined;
+	/** Where the configured stack came from (--fh-config or project discovery); undefined in legacy mode. */
+	let stackOrigin: StackDiscovery | undefined;
+	// Legacy two-slot mode is opted into by naming a model. Thinking/system-prompt flags
+	// alone never conjure a stack — without a stack the harness refuses rather than
+	// silently spending on the shipped defaults.
+	const legacyFlagsPresent = (): boolean => ["architect", "builder"].some((name) => flagStr(name) || rawCliFlag(name));
 	const ensureConfigLoaded = () => {
 		if (configLoaded) return;
 		configLoaded = true;
-		const configPath = flagStr("fh-config") || rawCliFlag("fh-config");
-		if (!configPath) return;
-		const conflicts = ["architect", "builder", "architect-thinking", "builder-thinking", "architect-system-prompt", "builder-system-prompt"].filter((name) => flagStr(name) || rawCliFlag(name));
-		if (conflicts.length) {
-			stackReadyError = `fusion-harness: --fh-config cannot be combined with legacy role flags: ${conflicts.map((name) => `--${name}`).join(", ")}`;
-			throw new Error(stackReadyError);
-		}
+		const explicit = flagStr("fh-config") || rawCliFlag("fh-config");
+		// Discovery is skipped in legacy mode: `just fh-workhorse` inside a repo that also
+		// ships stack YAMLs keeps working exactly as before.
+		if (!explicit && legacyFlagsPresent()) return;
+		let found: StackDiscovery | undefined;
 		try {
-			configuredStack = cloneStack(loadModelStack(configPath));
+			found = discoverModelStack(process.cwd(), explicit);
 		} catch (error) {
 			stackReadyError = error instanceof Error ? error.message : String(error);
 			throw error;
 		}
+		if (!found) return;
+		const conflicts = ["architect", "builder", "architect-thinking", "builder-thinking", "architect-system-prompt", "builder-system-prompt"].filter((name) => flagStr(name) || rawCliFlag(name));
+		if (conflicts.length) {
+			stackReadyError = `fusion-harness: ${found.source === "flag" ? "--fh-config" : `the discovered stack ${found.path}`} cannot be combined with legacy role flags: ${conflicts.map((name) => `--${name}`).join(", ")}`;
+			throw new Error(stackReadyError);
+		}
+		try {
+			configuredStack = cloneStack(loadModelStack(found.path));
+			stackOrigin = found;
+		} catch (error) {
+			stackReadyError = error instanceof Error ? error.message : String(error);
+			throw error;
+		}
+	};
+	/**
+	 * Every model/thinking/prompt reader goes through here: a configured stack, or legacy
+	 * flags, or a refusal. No code path reaches DEFAULT_ARCHITECT/DEFAULT_BUILDER unless the
+	 * user named at least one legacy model.
+	 */
+	const requireStackOrLegacy = () => {
+		ensureConfigLoaded();
+		if (configuredStack) return;
+		if (stackReadyError) throw new Error(stackReadyError);
+		if (!legacyFlagsPresent()) throw new Error(NO_STACK_MESSAGE);
+	};
+	/** Human-readable origin of the current stack for /fh, /fh-model and the model bar. */
+	const stackSourceLabel = (): string => {
+		try {
+			ensureConfigLoaded();
+		} catch {
+			/* the error itself is the label */
+		}
+		if (stackReadyError) return stackReadyError.split("\n")[0];
+		if (configuredStack) return describeStackSource(stackOrigin);
+		if (legacyFlagsPresent()) return "legacy --architect/--builder flags";
+		return describeStackSource(undefined);
 	};
 	if (rawCliFlag("fh-config")) {
 		try {
@@ -194,7 +239,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 	const architectModel = () => {
-		ensureConfigLoaded();
+		requireStackOrLegacy();
 		return configuredStack?.architect.model ?? (flagStr("architect") || DEFAULT_ARCHITECT);
 	};
 
@@ -216,13 +261,13 @@ export default function (pi: ExtensionAPI) {
 	};
 	// Precedence: explicit --builder > the host session's live model > the shipped default.
 	const builderModel = () => {
-		ensureConfigLoaded();
+		requireStackOrLegacy();
 		return configuredStack?.primaryBuilder.model ?? (flagStr("builder") || hostModel || DEFAULT_BUILDER);
 	};
 
 	/** --<role>-system-prompt: inline text, or a file path (file contents win if it exists). */
 	const roleSystemPrompt = (role: "architect" | "builder"): string | undefined => {
-		ensureConfigLoaded();
+		requireStackOrLegacy();
 		if (configuredStack) return role === "architect" ? configuredStack.architect.systemPrompt : configuredStack.primaryBuilder.systemPrompt;
 		const v = flagStr(`${role}-system-prompt`);
 		if (!v) return undefined;
@@ -284,7 +329,7 @@ export default function (pi: ExtensionAPI) {
 	/** Legacy role-thinking overrides; configured stacks use per-slot values and /fh-model. */
 	const thinkingOverride: Partial<Record<"architect" | "builder", Thinking>> = {};
 	const roleThinking = (role: "architect" | "builder"): Thinking => {
-		ensureConfigLoaded();
+		requireStackOrLegacy();
 		if (configuredStack) return role === "architect" ? configuredStack.architect.thinking : configuredStack.primaryBuilder.thinking;
 		const override = thinkingOverride[role];
 		if (override) return override;
@@ -293,7 +338,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const modelStack = (): ModelStack => {
-		ensureConfigLoaded();
+		requireStackOrLegacy();
 		return configuredStack ??
 		synthesizeLegacyStack({
 			architectModel: architectModel(),
@@ -324,7 +369,17 @@ export default function (pi: ExtensionAPI) {
 	// A configured stack is a declaration that every slot is runnable. Resolve/auth-check
 	// both the parent registry and the clean-room child catalogue, then make Main the host.
 	pi.on("session_start", async (_ev: any, ctx: any) => {
-		ensureConfigLoaded();
+		try {
+			ensureConfigLoaded();
+		} catch (error) {
+			// An explicit --fh-config that fails is fatal (as before). A DISCOVERED stack that
+			// is ambiguous or invalid only disarms the /fh-* commands — plain pi keeps working.
+			if (flagStr("fh-config") || rawCliFlag("fh-config")) throw error;
+			try {
+				ctx.ui.notify(error instanceof Error ? error.message : String(error), "warning");
+			} catch {}
+			return;
+		}
 		if (!configuredStack) return;
 		const errors: string[] = [];
 		const resolved = new Map<string, any>();
@@ -360,6 +415,12 @@ export default function (pi: ExtensionAPI) {
 			throw new Error(stackReadyError);
 		}
 		noteHost(ctx);
+		// The status line says which YAML is driving this session — discovery must never be a mystery.
+		try {
+			ctx.ui.setStatus(CUSTOM_TYPE, `stack ${configuredStack.codename} ← ${stackSourceLabel()}`);
+		} catch {
+			/* headless — no status line */
+		}
 	});
 
 	// ── 2.3 Shared live state (widget + footer read this) ──────
@@ -445,8 +506,10 @@ export default function (pi: ExtensionAPI) {
 	// unchanged: a /fh-model swap mid-run still mints a separate brain per slot+model.
 	// (FUSION stays fresh per command — the merge judges answers without contamination.)
 
-	// Per-run artifacts land under /tmp/fusion-harness-* (the spec'd, inspectable location —
-	// note os.tmpdir() on macOS is /var/folders/…, so we pin /tmp explicitly).
+	// Slot SESSIONS are per-process scratch (removed at shutdown) and stay under /tmp — note
+	// os.tmpdir() on macOS is /var/folders/…, so we pin /tmp explicitly. Per-run ARTIFACTS go
+	// through modules/discovery.ts: `<project>/.pi/fusion-harness/runs/` when the project
+	// opted in, otherwise /tmp/fusion-harness-* as before (FH_ARTIFACT_ROOT overrides).
 	const ARTIFACT_ROOT = fs.existsSync("/tmp") ? "/tmp" : os.tmpdir();
 
 	const projectSlug = (cwd: string): string => {
@@ -623,7 +686,14 @@ export default function (pi: ExtensionAPI) {
 				(_tui: any, theme: any) => ({
 					invalidate() {},
 					render(width: number): string[] {
-						return orderedSlots(modelStack()).map((slot) => {
+						let stack: ModelStack;
+						try {
+							stack = modelStack();
+						} catch {
+							// No stack, no rows — the bar says why instead of taking the TUI down.
+							return [truncateToWidth(theme.fg("customMessageLabel", `fusion-harness: ${stackSourceLabel()}`), width)];
+						}
+						return orderedSlots(stack).map((slot) => {
 							const live = liveRuns.filter((run) => run.slot?.id === slot.id && run.model === slot.model);
 							const remembered = slotLast.get(slot.id)?.model === slot.model ? slotLast.get(slot.id) : undefined;
 							const active = live.find((run) => run.status === "working") ?? live[live.length - 1] ?? remembered;
@@ -917,7 +987,7 @@ export default function (pi: ExtensionAPI) {
 		activeCommandControllers.clear();
 	});
 
-	const mkArtifacts = async (): Promise<string> => fs.promises.mkdtemp(path.join(ARTIFACT_ROOT, "fusion-harness-"));
+	const mkArtifacts = async (): Promise<string> => mkRunDir(process.cwd());
 	const save = (dir: string, name: string, body: string) => fs.promises.writeFile(path.join(dir, name), body, "utf-8");
 	const ensureSummary = async (dir: string, payload: Record<string, unknown>) => {
 		const summaryPath = path.join(dir, "summary.json");
@@ -1050,7 +1120,7 @@ export default function (pi: ExtensionAPI) {
 			// Just the name and the tabbed index — the model bar appearing/disappearing is
 			// its own feedback, and short descriptions keep every line unwrapped.
 			ctx.ui.notify(
-				["FUSION HARNESS", ...COMMAND_INDEX.map(([cmd, what]) => `  ${cmd.padEnd(COMMAND_PAD)}  ${what}`)].join("\n"),
+				["FUSION HARNESS", `  stack: ${stackSourceLabel()}`, ...COMMAND_INDEX.map(([cmd, what]) => `  ${cmd.padEnd(COMMAND_PAD)}  ${what}`)].join("\n"),
 				"info",
 			);
 		},
@@ -1063,7 +1133,7 @@ export default function (pi: ExtensionAPI) {
 			noteHost(ctx);
 			const stack = modelStack();
 			const choices = orderedSlots(stack).map((slot) => `${slot.architect ? "◆ ARCHITECT" : "▲ BUILDER"} | ${slot.name} | ${slot.model} (${THINKING_SHORT[slot.thinking]})`);
-			const picked = await ctx.ui.select("Fusion Harness — choose slot", choices);
+			const picked = await ctx.ui.select(`Fusion Harness — choose slot (${stackSourceLabel()})`, choices);
 			if (!picked) return;
 			const slotIndex = choices.indexOf(picked);
 			const selectedSlot = orderedSlots(stack)[slotIndex];
